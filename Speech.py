@@ -1,71 +1,69 @@
-import tkinter as tk
-from tkinter import scrolledtext
-import pyttsx3
-import PyPDF2
+"""Show the text of a PDF in a window and read it aloud."""
+import queue
+import sys
 import threading
+import tkinter as tk
+from tkinter import filedialog, messagebox, scrolledtext
 
-def read_pdf(pdf_path, text_widget):
+
+def extract_pages(pdf_path):
+    """Return the text of each page that contains any."""
+    from pypdf import PdfReader
+    pages = (page.extract_text() or "" for page in PdfReader(pdf_path).pages)
+    return [text for text in pages if text.strip()]
+
+
+def read_aloud(pdf_path, messages):
+    """Worker thread: send page text to the window, then speak it."""
     try:
-        # Open the PDF file
-        with open(pdf_path, 'rb') as file:
-            # Create a PdfFileReader object
-            pdf_reader = PyPDF2.PdfReader(file)
+        import pyttsx3
+        pages = extract_pages(pdf_path)
+        if not pages:
+            messages.put(("error", "No readable text found. Scanned PDFs need OCR first."))
+            return
+        engine = pyttsx3.init()
+        for text in pages:
+            messages.put(("text", text + "\n\n"))
+            engine.say(text)
+            engine.runAndWait()
+    except Exception as error:
+        messages.put(("error", str(error)))
 
-            # Initialize text-to-speech engine
-            speak = pyttsx3.init()
 
-            # Loop through all pages and extract text
-            for page_num in range(len(pdf_reader.pages)):
-                page = pdf_reader.pages[page_num]
-                text = page.extract_text()
-
-                # Display the extracted text in the Tkinter window
-                text_widget.insert(tk.END, text)
-                text_widget.insert(tk.END, "\n\n")
-
-                # Read the extracted text aloud
-                speak.say(text)
-                speak.runAndWait()
-
-    except FileNotFoundError:
-        print("Error: File not found. Please provide a valid path.")
-    except Exception as e:
-        print(f"An error occurred: {e}")
-
-def toggle_fullscreen(event=None):
-    global fullscreen
-    fullscreen = not fullscreen
-    window.attributes('-fullscreen', fullscreen)
-
-def start_gui(pdf_path):
-    # Create a Tkinter window
+def start_gui(pdf_path=None):
     window = tk.Tk()
     window.title("PDF to Speech")
+    pdf_path = pdf_path or filedialog.askopenfilename(
+        title="Choose a PDF", filetypes=[("PDF files", "*.pdf")])
+    if not pdf_path:
+        window.destroy()
+        return
 
-    # Create a scrolled text widget to display the text
     text_widget = scrolledtext.ScrolledText(window, wrap=tk.WORD, width=60, height=20)
-    text_widget.pack(padx=100, pady=10)
-    text_widget.pack(fill=tk.BOTH, expand=True, padx=100, pady=10)
+    text_widget.pack(fill=tk.BOTH, expand=True, padx=20, pady=10)
 
-    # Create a thread to run the PDF reading function
-    pdf_thread = threading.Thread(target=read_pdf, args=(pdf_path, text_widget))
+    def toggle_fullscreen(_event=None):
+        window.attributes("-fullscreen", not window.attributes("-fullscreen"))
 
-    # Start the thread
-    pdf_thread.start()
+    window.bind("<F11>", toggle_fullscreen)
+    window.bind("<Escape>", lambda _event: window.attributes("-fullscreen", False))
 
-    # Bind the F11 key to toggle fullscreen
-    fullscreen = False
-    window.bind('<F11>', toggle_fullscreen)
+    # Tkinter is not thread-safe, so the worker only talks to the window via a queue.
+    messages = queue.Queue()
 
-    # Bind the Escape key to exit fullscreen
-    window.bind('<Escape>', toggle_fullscreen)
+    def poll():
+        while not messages.empty():
+            kind, content = messages.get()
+            if kind == "text":
+                text_widget.insert(tk.END, content)
+            else:
+                messagebox.showerror("PDF to Speech", content)
+        window.after(100, poll)
 
-    # Start the Tkinter event loop
+    threading.Thread(target=read_aloud, args=(pdf_path, messages), daemon=True).start()
+    poll()
     window.mainloop()
 
-if __name__ == "__main__":
-    # Prompt user for PDF file path
-    pdf_path = input("Enter the path of the PDF file: ")
 
-    # Call the function to start the Tkinter window and read the PDF
-    start_gui(pdf_path)
+if __name__ == "__main__":
+    start_gui(sys.argv[1] if len(sys.argv) > 1 else None)
